@@ -178,7 +178,8 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         pollTimer?.invalidate()
         hideTimer?.invalidate()
         nextTimer?.invalidate()
-        let (t, d) = times()
+        let (now, d) = times()
+        let t = max(now, lastTime)   // a video finito VLC può avere già azzerato il tempo
         if pipActive { pip?.stopPictureInPicture() }
         vlc.stop()
         remoteTargets.forEach { $0.0.removeTarget($0.1) }
@@ -328,8 +329,10 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
             return
         }
         if state == .stopped && Date().timeIntervalSince(startedAt) > 3 {
-            // VLCKit 4: a fine video il player passa a "fermo"
-            if didStart && !isLive && d > 0 && t >= d - 15 {
+            // VLCKit 4: a fine video il player passa a "fermo" e può azzerare il tempo:
+            // conta l'ultimo punto visto mentre andava
+            let reached = max(t, lastTime)
+            if didStart && !isLive && d > 0 && reached >= d - 15 {
                 pollTimer?.invalidate()
                 reachedEnd()
             } else {

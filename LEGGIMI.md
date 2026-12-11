@@ -10,6 +10,8 @@ Novità della versione 3.6:
   miniplayer, uscita dall'app, blocchi e riparazioni). Se qualcosa non va, tocca Condividi e
   manda il registro: non contiene indirizzi né password.
 - In Impostazioni la versione dell'app è quella vera (prima restava scritto 3.3).
+- Player universale: a fine film o episodio non dà più l'errore "Il contenuto non parte" (VLC azzera
+  il tempo quando si ferma); il punto salvato alla chiusura è quello giusto.
 
 Novità delle versioni 3.4 e 3.5:
 - Tema chiaro e tema scuro: in Impostazioni (o toccando l'iniziale in alto a destra), alla voce
