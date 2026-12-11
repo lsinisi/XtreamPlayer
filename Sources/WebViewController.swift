@@ -48,6 +48,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         controller.add(bridge, name: "download")
         controller.add(bridge, name: "backup")
         controller.add(bridge, name: "open")
+        controller.add(bridge, name: "diag")
+        // la pagina conosce la versione vera dell'app (prima era scritta a mano e restava vecchia)
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = (info["CFBundleShortVersionString"] as? String ?? "") + " (" + (info["CFBundleVersion"] as? String ?? "") + ")"
+        controller.addUserScript(WKUserScript(source: "window.XP_VERSION = " + SettingsStore.quote(version) + ";",
+                                              injectionTime: .atDocumentStart, forMainFrameOnly: true))
         #if canImport(VLCKit)
         // la pagina sa che c'è il player universale
         controller.addUserScript(WKUserScript(source: "window.XP_VLC = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -106,6 +112,16 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             handleMulti(body)
         case "download":
             handleDownload(body)
+        case "diag":
+            switch (body["cmd"] as? String) ?? "get" {
+            case "clear":
+                PlayerLog.clear()
+                sendEvent("diag", ["text": PlayerLog.text()])
+            case "share":
+                shareText(PlayerLog.text(), name: "xtream-diagnostica.txt")
+            default:
+                sendEvent("diag", ["text": PlayerLog.text()])
+            }
         case "backup":
             handleBackup(body)
         case "open":
@@ -269,19 +285,27 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private func handleBackup(_ body: [String: Any]) {
         if (body["cmd"] as? String) == "export" {
             guard let text = body["text"] as? String else { return }
-            let name = (body["name"] as? String) ?? "xtream-dati.json"
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            do { try text.write(to: file, atomically: true, encoding: .utf8) } catch { return }
-            let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-            share.popoverPresentationController?.sourceView = view
-            share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-            present(share, animated: true)
+            shareText(text, name: (body["name"] as? String) ?? "xtream-dati.json")
         } else {
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.json, UTType.plainText, UTType.data], asCopy: true)
             picker.delegate = self
             picker.allowsMultipleSelection = false
             present(picker, animated: true)
         }
+    }
+
+    /// Condivide un testo come file (AirDrop, Messaggi, Mail, WhatsApp…).
+    private func shareText(_ text: String, name: String) {
+        let safeName = name.replacingOccurrences(of: "/", with: "-")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
+        do { try text.write(to: file, atomically: true, encoding: .utf8) } catch { return }
+        let share = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        share.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        // se c'è già un'altra finestra aperta la condivisione si apre sopra di lei
+        var top: UIViewController = self
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        top.present(share, animated: true)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {

@@ -126,6 +126,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var layerDetached = false
     /// il riquadro del video "parcheggiato" nella finestra dell'app mentre c'è il miniplayer
     private var videoParked = false
+    /// stava andando quando si è usciti dall'app (serve per non fermarlo con lo schermo bloccato)
+    private var resignedWhilePlaying = false
+    private var detachWork: DispatchWorkItem?
     private var healthTimer: Timer?
 
     // MARK: interfaccia
@@ -224,34 +227,73 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         remoteTargets.forEach { $0.0.removeTarget($0.1) }
     }
 
-    /// Uscita dall'app, blocco e sblocco dello schermo.
+    /// Uscita dall'app, rientro, blocco e sblocco dello schermo.
     private func observeApp() {
         let center = NotificationCenter.default
-        // con lo schermo bloccato (senza Picture in Picture) il video si stacca dalla vista: così l'audio continua
+        appObservers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.resignedWhilePlaying = self.player.timeControlStatus != .paused
+            self.removeFrameWatch()
+            PlayerLog.add("[iPhone] esco dall'app" + (self.resignedWhilePlaying ? " mentre va" : " in pausa"))
+        })
+        // Uscita dall'app: se dopo un attimo il miniplayer non è partito (per esempio con lo schermo bloccato)
+        // il video si stacca dalla vista, così l'audio continua. Prima si staccava subito, e se il miniplayer
+        // partiva una frazione di secondo dopo restava senza immagine mentre l'audio andava avanti.
         appObservers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, !self.closing, self.player.currentItem != nil else { return }
-            let pipOn = self.isInPictureInPicture || (self.pipController?.isPictureInPictureActive ?? false)
-            if !pipOn {
-                self.videoView.playerLayer.player = nil
-                self.layerDetached = true
-            }
+            guard let self = self else { return }
+            self.detachWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.detachIfStillInBackground() }
+            self.detachWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
         })
         appObservers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            PlayerLog.add("[iPhone] torno nell'app")
+            self?.detachWork?.cancel()
             self?.reattachVideo(force: true)
         })
-        // al ritorno nell'app e allo sblocco dello schermo l'immagine viene controllata subito
-        for name in [UIApplication.didBecomeActiveNotification, UIApplication.protectedDataDidBecomeAvailableNotification] {
-            appObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                guard let self = self else { return }
-                self.reattachVideo(force: true)
-                self.repairs = 0
-                self.blindRepairs = 0
-                self.lastFrameAt = Date().addingTimeInterval(-2.5)
-            })
+        appObservers.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
+            PlayerLog.add("[iPhone] schermo bloccato (" + PlayerLog.appState + ")")
+        })
+        appObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            self.detachWork?.cancel()
+            self.reattachVideo(force: true)
+            self.updateFrameWatch()
+            self.repairs = 0
+            self.blindRepairs = 0
+            self.lastFrameAt = Date().addingTimeInterval(-2.5)
+        })
+        // allo sblocco dello schermo l'app può essere ancora in background: niente riattacco (fermerebbe l'audio)
+        appObservers.append(center.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self else { return }
+            PlayerLog.add("[iPhone] schermo sbloccato (" + PlayerLog.appState + (self.isInPictureInPicture ? ", miniplayer attivo" : "") + ")")
+            self.repairs = 0
+            self.blindRepairs = 0
+            self.lastFrameAt = Date()
+        })
+    }
+
+    private func removeFrameWatch() {
+        if let output = videoOutput, let item = player.currentItem, item.outputs.contains(where: { $0 === output }) {
+            item.remove(output)
+        }
+        videoOutput = nil
+    }
+
+    private func detachIfStillInBackground() {
+        guard !closing, player.currentItem != nil, !layerDetached,
+              UIApplication.shared.applicationState == .background else { return }
+        if isInPictureInPicture || (pipController?.isPictureInPictureActive ?? false) { return }
+        videoView.playerLayer.player = nil
+        layerDetached = true
+        PlayerLog.add("[iPhone] in background senza miniplayer: video staccato, l'audio continua")
+        // se iOS l'aveva messo in pausa uscendo dall'app, riparte (solo audio)
+        if resignedWhilePlaying && player.timeControlStatus == .paused {
+            player.play()
+            applySpeed()
         }
     }
 
-    /// Rimette il video nella vista (non in background: lì il sistema fermerebbe la riproduzione).
     // MARK: riquadro del video durante il miniplayer
     //
     // Il miniplayer mostra il riquadro del video (AVPlayerLayer). Se il riquadro esce dalla finestra
@@ -289,11 +331,28 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         unparkVideo()
     }
 
+    /// Il lettore dei fotogrammi (per accorgersi dell'immagine ferma) resta agganciato al video
+    /// solo con l'app aperta e senza miniplayer: in background e nel miniplayer non serve, e così non disturba.
+    private func updateFrameWatch() {
+        let wanted = !closing && UIApplication.shared.applicationState == .active && !isInPictureInPicture
+        if wanted, videoOutput == nil, let item = player.currentItem {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+            item.add(output)
+            videoOutput = output
+            lastFrameAt = Date()
+        } else if !wanted, let output = videoOutput {
+            if let item = player.currentItem, item.outputs.contains(where: { $0 === output }) { item.remove(output) }
+            videoOutput = nil
+        }
+    }
+
+    /// Rimette il video nella vista (non in background: lì il sistema fermerebbe la riproduzione).
     private func reattachVideo(force: Bool = false) {
         guard layerDetached else { return }
         if !force && UIApplication.shared.applicationState == .background { return }
         layerDetached = false
         videoView.playerLayer.player = player
+        PlayerLog.add("[iPhone] video riattaccato")
         lastFrameAt = Date()
     }
 
@@ -328,6 +387,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         wantsFallback = (body["fallback"] as? Bool) ?? false
         canSkipIntro = (body["skip"] as? Bool) ?? false
         loadCount += 1
+        let kind = isLive ? "diretta" : (isCatchup ? "archivio" : (target.isFileURL ? "video scaricato" : "film/episodio"))
+        let ext = target.pathExtension.isEmpty ? "?" : target.pathExtension.lowercased()
+        PlayerLog.add("[iPhone] apro \(kind) .\(ext): \(titleLabel.text ?? "")")
         isFav = body["fav"] as? Bool
         if let hex = body["accent"] as? String, let color = PlayerViewController.color(hex: hex) {
             accent = color
@@ -382,6 +444,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     func close(notify: Bool) {
         if closing { return }
         closing = true
+        PlayerLog.add("[iPhone] player chiuso")
         if notify {
             var data: [String: Any] = [:]
             if let item = player.currentItem {
@@ -409,6 +472,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         appObservers = []
         healthTimer?.invalidate()
         healthTimer = nil
+        detachWork?.cancel()
         reattachVideo(force: true)
         if videoParked {
             videoParked = false
@@ -427,9 +491,6 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         spinner.startAnimating()
         let item = AVPlayerItem(url: target)
         if isLive { item.preferredForwardBufferDuration = 8 }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
-        item.add(output)
-        videoOutput = output
         lastFrameAt = Date()
         sawFrames = false
         stallSince = nil
@@ -448,6 +509,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         })
         PlaybackAudio.activate()
         player.replaceCurrentItem(with: item)
+        updateFrameWatch()
         player.play()
         armWatchdog()
         updateNowPlaying()
@@ -493,6 +555,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private func failed(_ error: Error?, timeout: Bool) {
         watchdog?.invalidate()
         let status = player.currentItem?.errorLog()?.events.last?.errorStatusCode ?? 0
+        let nsError = error as NSError?
+        PlayerLog.add("[iPhone] errore: " + (timeout ? "non parte entro 15 s" : "\(nsError?.domain ?? "?") \(nsError?.code ?? 0)")
+                      + (status != 0 ? ", server \(status)" : "") + (retried ? "" : " (riprovo)"))
         let refused = [401, 403, 429, 458, 509].contains(status)
         if !retried && !refused && (isLive || isCatchup || timeout) {
             // un secondo tentativo automatico: le dirette a volte non rispondono al primo colpo
@@ -573,7 +638,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             if now.timeIntervalSince(lastRepairAt) > 60 { repairs = 0 }
         }
         let app = UIApplication.shared
-        let watching = (app.applicationState == .active || isInPictureInPicture) && app.isProtectedDataAvailable && !layerDetached
+        let watching = app.applicationState == .active && !isInPictureInPicture && !layerDetached
         guard sawFrames, watching, player.timeControlStatus == .playing, item.presentationSize != .zero else {
             if !watching || player.timeControlStatus != .playing { lastFrameAt = now }
             return
@@ -595,9 +660,11 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         lastRepairAt = now
         let t = player.currentTime()
         if !force && !isLive && repairs == 1 && t.seconds.isFinite {
+            PlayerLog.add("[iPhone] immagine ferma con audio che va: salto sul punto attuale")
             player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
             return
         }
+        PlayerLog.add(force ? "[iPhone] fermo a caricare da 12 s: ricarico" : "[iPhone] immagine ferma con audio che va: ricarico")
         reloadHere()
     }
 
@@ -647,6 +714,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             spinner.stopAnimating()
             watchdog?.invalidate()
             pausedAt = nil
+            if !hasStarted { PlayerLog.add("[iPhone] video partito") }
+            if let since = stallSince, hasStarted {
+                PlayerLog.add("[iPhone] ripartito dopo \(Int(Date().timeIntervalSince(since))) s di attesa")
+            }
             hasStarted = true
             stallSince = nil
             if playingSince == nil { playingSince = Date() }
@@ -655,7 +726,13 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             scheduleHide()
         case .waitingToPlayAtSpecifiedRate:
             if errorBox.isHidden { spinner.startAnimating() }
-            if stallSince == nil { stallSince = Date() }
+            if stallSince == nil {
+                stallSince = Date()
+                if hasStarted {
+                    let reason = player.reasonForWaitingToPlay?.rawValue ?? "?"
+                    PlayerLog.add("[iPhone] in attesa di dati (\(reason))")
+                }
+            }
             playingSince = nil
         case .paused:
             spinner.stopAnimating()
@@ -1009,7 +1086,11 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     // MARK: Picture in Picture
 
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        PlayerLog.add("[iPhone] miniplayer in partenza (" + PlayerLog.appState + ")")
+        detachWork?.cancel()
+        reattachVideo(force: true)
         isInPictureInPicture = true
+        removeFrameWatch()
         setControls(false, animated: false)
     }
 
@@ -1020,12 +1101,15 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
         isInPictureInPicture = false
+        updateFrameWatch()
+        PlayerLog.add("[iPhone] miniplayer non partito: \((error as NSError).domain) \((error as NSError).code)")
         showToast("Picture in Picture non disponibile")
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         restoring = true
+        PlayerLog.add("[iPhone] dal miniplayer torno a tutto schermo")
         if let host = host {
             host.playerRestoreFromPictureInPicture(self, completion: completionHandler)
         } else {
@@ -1037,12 +1121,14 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         isInPictureInPicture = false
         let wasRestoring = restoring
         restoring = false
+        PlayerLog.add("[iPhone] miniplayer chiuso" + (wasRestoring ? " (torno al player)" : (presentingViewController == nil ? " con la X" : "")))
         // chiusa con la X della finestrina (senza tornare nell'app): il video finisce lì
         if !wasRestoring && presentingViewController == nil {
             close(notify: true)
             return
         }
         if presentingViewController != nil { unparkVideo() }
+        updateFrameWatch()
         setControls(true)
     }
 

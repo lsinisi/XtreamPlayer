@@ -151,6 +151,9 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         zapPreview.loaded()
         titleLabel.text = (body["title"] as? String) ?? ""
         subLabel.text = (body["sub"] as? String) ?? ""
+        let kind = isLive ? "diretta" : (isCatchup ? "archivio" : (target?.isFileURL == true ? "video scaricato" : "film/episodio"))
+        let ext = (target?.pathExtension).flatMap { $0.isEmpty ? nil : $0.lowercased() } ?? "?"
+        PlayerLog.add("[universale] apro \(kind) .\(ext): \(titleLabel.text ?? "")")
         speed = 1
         retried = false
         configureForContent()
@@ -171,6 +174,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     func close(notify: Bool = true) {
         guard !closing else { return }
         closing = true
+        PlayerLog.add("[universale] player chiuso")
         pollTimer?.invalidate()
         hideTimer?.invalidate()
         nextTimer?.invalidate()
@@ -224,6 +228,8 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     @discardableResult
     private func repairDisplayLayer() -> Bool {
         guard let layer = displayLayer(), layer.status == .failed else { return false }
+        let code = (layer.error as NSError?)?.code ?? 0
+        PlayerLog.add("[universale] lavagna del video rotta (\(code)): la svuoto (" + PlayerLog.appState + (pipActive ? ", miniplayer" : "") + ")")
         objc_sync_enter(layer)
         layer.flush()
         objc_sync_exit(layer)
@@ -245,7 +251,9 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
             return
         }
         let app = UIApplication.shared
-        let watching = (app.applicationState == .active || pipActive) && app.isProtectedDataAvailable
+        // solo con l'app in primo piano: nel miniplayer una ricarica chiuderebbe la finestrina
+        // (lì resta la riparazione della lavagna del video, che non interrompe niente)
+        let watching = app.applicationState == .active && !pipActive
         let advancing = now.timeIntervalSince(lastMove) < 2
         guard picturesSeen, watching, advancing, vlc.hasVideoOut else { lastPictureAt = now; return }
         guard now.timeIntervalSince(lastPictureAt) > 5 else { return }
@@ -257,9 +265,11 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         lastRepairAt = now
         if repairs == 1 && !isLive && vlc.isSeekable {
             // primo tentativo: un salto sul punto attuale svuota il decodificatore
+            PlayerLog.add("[universale] immagine ferma con audio che va: salto sul punto attuale")
             seek(to: times().0)
             return
         }
+        PlayerLog.add("[universale] immagine ferma con audio che va: ricarico")
         reloadHere()
     }
 
@@ -369,6 +379,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     }
 
     private func started() {
+        PlayerLog.add("[universale] video partito")
         didStart = true
         spinner.stopAnimating()
         if startAt > 1 {
@@ -386,6 +397,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     }
 
     private func failed() {
+        PlayerLog.add("[universale] non va (stato \(vlc.state.rawValue))" + (retried ? "" : ": riprovo"))
         if !retried {
             // un secondo tentativo automatico (un film riparte dal punto in cui era)
             retried = true
@@ -483,11 +495,13 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     private func observeApp() {
         let center = NotificationCenter.default
         appObservers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            PlayerLog.add("[universale] app in background" + ((self?.pipActive ?? false) ? " con miniplayer" : ""))
             PlaybackAudio.activate()
             self?.lastMove = Date()
             self?.updateNowPlaying()
         })
         appObservers.append(center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            PlayerLog.add("[universale] torno nell'app")
             self?.lastMove = Date()
         })
         // al ritorno nell'app e allo sblocco dello schermo: si ripara subito la lavagna del video
@@ -507,11 +521,13 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
 
     /// VLC ha preparato il Picture in Picture per questo video.
     fileprivate func pipReady(_ controller: VLCPictureInPictureWindowControlling) {
+        PlayerLog.add("[universale] miniplayer pronto")
         pip = controller
         controller.stateChangeEventHandler = { [weak self] started in
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.pipActive = started
+                PlayerLog.add("[universale] miniplayer " + (started ? "partito" : "chiuso") + " (" + PlayerLog.appState + ")")
                 self.lastMove = Date()
                 self.lastPictureAt = Date()
                 if !started {
@@ -520,6 +536,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
                         guard let self = self, !self.closing, !self.pipActive,
                               UIApplication.shared.applicationState == .background else { return }
+                        PlayerLog.add("[universale] miniplayer chiuso con la X: pausa")
                         self.vlc.pause()
                         self.updateNowPlaying()
                     }

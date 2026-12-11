@@ -272,3 +272,71 @@ final class PlayerLockView: UIView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 }
+
+// MARK: - diagnostica
+
+/// Registro degli eventi dei player (quale player, miniplayer, uscita e rientro, blocchi, riparazioni, errori).
+/// Resta sull'iPhone (anche dopo un riavvio) e si legge in Impostazioni, Diagnostica.
+/// Non contiene indirizzi né password: solo il tipo di contenuto e cosa è successo.
+enum PlayerLog {
+
+    private static let queue = DispatchQueue(label: "it.xtream.player.diagnostica")
+    private static let limit = 500
+    private static let fileURL: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: nil)
+        return base.appendingPathComponent("diagnostica.txt")
+    }()
+    private static var lines: [String] = {
+        guard let text = try? String(contentsOf: fileURL, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+    }()
+    private static let stamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "it_IT")
+        f.dateFormat = "dd/MM HH:mm:ss"
+        return f
+    }()
+
+    /// Aggiunge una riga. Si può chiamare da qualunque thread.
+    static func add(_ text: String) {
+        let now = Date()
+        queue.async {
+            lines.append(stamp.string(from: now) + "  " + text)
+            if lines.count > limit { lines.removeFirst(lines.count - limit) }
+            try? lines.joined(separator: "\n").write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// Tutto il registro, con in cima i dati dell'iPhone e dell'app.
+    static func text() -> String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        let version = (info["CFBundleShortVersionString"] as? String ?? "?") + " (" + (info["CFBundleVersion"] as? String ?? "?") + ")"
+        var system = utsname()
+        uname(&system)
+        let model = withUnsafePointer(to: &system.machine) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 1) { String(cString: $0) }
+        }
+        let head = "Xtream \(version) · iOS \(UIDevice.current.systemVersion) · \(model)"
+        let body = queue.sync { lines.reversed().joined(separator: "\n") }
+        return head + "\n(eventi dal più recente)\n\n" + (body.isEmpty ? "Nessun evento registrato." : body)
+    }
+
+    static func clear() {
+        queue.async {
+            lines.removeAll()
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    /// Stato dell'app in parole, per le righe del registro (da chiamare sul thread principale).
+    static var appState: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "app aperta"
+        case .inactive: return "app in passaggio"
+        case .background: return "app in background"
+        @unknown default: return "app ?"
+        }
+    }
+}

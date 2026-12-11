@@ -1,6 +1,15 @@
-# Xtream per iPhone (versione 3.5)
+# Xtream per iPhone (versione 3.6)
 
 App per iPhone fatta apposta per il telefono, in verticale, con tema scuro e tema chiaro.
+
+Novità della versione 3.6:
+- Miniplayer del player dell'iPhone: uscendo dall'app il video non resta più senza immagine
+  (prima veniva staccato un attimo prima che il miniplayer partisse). Allo sblocco del telefono
+  l'audio non si ferma più se l'app è ancora in background.
+- Diagnostica (Impostazioni, Assistenza): l'app annota cosa succede nei player (quale player,
+  miniplayer, uscita dall'app, blocchi e riparazioni). Se qualcosa non va, tocca Condividi e
+  manda il registro: non contiene indirizzi né password.
+- In Impostazioni la versione dell'app è quella vera (prima restava scritto 3.3).
 
 Novità delle versioni 3.4 e 3.5:
 - Tema chiaro e tema scuro: in Impostazioni (o toccando l'iniziale in alto a destra), alla voce

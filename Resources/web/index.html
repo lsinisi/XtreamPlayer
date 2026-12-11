@@ -659,6 +659,9 @@ html[data-mode="light"] .dhero.poster .bg{filter:blur(28px) brightness(1.05) sat
 .form input::placeholder{color:var(--faint)}
 #loginBtn{height:52px;border-radius:16px;font-size:17px}
 
+/* diagnostica */
+.diag{margin:16px 0 0;padding:14px;border-radius:14px;background:var(--s1);box-shadow:inset 0 0 0 .5px var(--line);font:12px/1.5 ui-monospace,Menlo,monospace;color:var(--text2);white-space:pre-wrap;word-break:break-word;-webkit-user-select:text;user-select:text;max-height:none}
+
 /* proposta di ripresa all'avvio */
 .rsm{display:flex;gap:14px;align-items:center;margin:0 2px 18px}
 .rsm .cimg{position:relative;width:74px;aspect-ratio:2/3;border-radius:12px;overflow:hidden;background:var(--s2);flex:0 0 auto;box-shadow:0 8px 22px rgba(0,0,0,.3)}
@@ -1267,7 +1270,7 @@ function renderRoute(){
   if (S.ggObs) { S.ggObs.disconnect(); S.ggObs = null; }
   if (r.v !== 'home' && r.v !== 'detail') setAmb(null);
   const f = {multi:pMulti, home:pHome, live:pLive, livecat:pLiveCat, epg:pEpg, movie:pType, series:pType, cat:pCat, detail:pDetail,
-    list:pList, search:pSearch, settings:pSettings, cats:pCats, playlists:pPlaylists, downloads:pDownloads, news:pNews}[r.v];
+    list:pList, search:pSearch, settings:pSettings, cats:pCats, playlists:pPlaylists, downloads:pDownloads, news:pNews, diag:pDiag}[r.v];
   if (f) f(r, tok);
 }
 const live = tok => tok === S.rt;
@@ -2197,7 +2200,18 @@ function pSettings(r){
     + `<div class="cap">Catalogo</div><div class="group">`
     + li({title:'Aggiorna il catalogo', sub:'Scarica di nuovo canali, film e serie', icon:ICON.refresh, attrs:'data-reload', chev:false})
     + li({title:'Le mie playlist', icon:ICON.list, route:{v:'playlists'}}) + `</div>`
-    + `<p class="note" style="margin-top:26px;text-align:center">Xtream per iPhone, versione 3.3</p>`);
+    + `<div class="cap">Assistenza</div><div class="group">`
+    + li({title:'Diagnostica', sub:'Cosa è successo nei player: da mandare se qualcosa non va', icon:ICON.sliders, route:{v:'diag'}}) + `</div>`
+    + `<p class="note" style="margin-top:26px;text-align:center">Xtream per iPhone${window.XP_VERSION ? ', versione ' + esc(window.XP_VERSION) : ''}</p>`);
+}
+// registro degli eventi dei player (lo tiene l'app sull'iPhone)
+function pDiag(r){
+  r.title = 'Diagnostica';
+  setBar({title:'Diagnostica', acts:''});
+  V.innerHTML = page(`<h1 class="big">Diagnostica<small>Qui l'app annota cosa succede nei player: quale player usa, il miniplayer, l'uscita dall'app, i blocchi e le riparazioni. Non ci sono indirizzi né password.</small></h1>`
+    + (IOS ? `<div class="drow"><button class="btn primary" data-diag="share">${ICON.up} Condividi</button><button class="btn gray" data-diag="clear">Cancella</button></div>` : '')
+    + `<pre class="diag" id="diagText">${IOS ? 'Carico…' : 'La diagnostica c’è solo nell’app per iPhone.'}</pre>`);
+  if (IOS) native('diag', {cmd:'get'});
 }
 async function editCats(type, fn){
   if (parentalOn() && !(await unlock('Per cambiare le categorie serve il PIN.'))) return;
@@ -2417,6 +2431,7 @@ window.XP = {ev(name, d){
     else if (name === 'import') { if (d.text) importBackup(d.text); else toast('Non riesco a leggere questo file'); }
     else if (name === 'zap') { const z = S.pl && S.pl.zap; if (z && z.list[d.i]) playLive(z.list[d.i]); }
     else if (name === 'peek') peekChannel(Number(d.i));
+    else if (name === 'diag') { const el = $('#diagText'); if (el) el.textContent = d.text || ''; }
     else if (name === 'prev') {
       // tocco lungo nel player: torna al canale guardato prima (anche se è in un'altra categoria)
       const curKey = S.pl && S.pl.item && S.pl.item.key;
@@ -2864,6 +2879,12 @@ document.addEventListener('click', async e => {
   const pr = t.closest('[data-prog]'); if (pr) return playProg(pr);
   const rs = t.closest('[data-resume]'); if (rs) return resume(rs.dataset.resume);
   const rg = t.closest('[data-rsm-go]'); if (rg) { closeSheet(); return resume(rg.dataset.rsmGo); }
+  const dg = t.closest('[data-diag]');
+  if (dg) {
+    if (dg.dataset.diag === 'clear' && !confirm('Cancello il registro della diagnostica?')) return;
+    native('diag', {cmd:dg.dataset.diag});
+    return;
+  }
   if (t.closest('[data-rsm-no]')) return closeSheet();
   const pl = t.closest('[data-play]');
   if (pl) { const o = S.byKey[pl.dataset.play]; if (o) o.type === 'movie' ? playMovie(o) : push({v:'detail', key:o.key}); return; }
