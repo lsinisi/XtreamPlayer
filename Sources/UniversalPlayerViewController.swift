@@ -17,7 +17,9 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     weak var host: UniversalPlayerHost?
 
     // MARK: stato
-    private let vlc = VLCMediaPlayer()
+    // "--no-mouse-events": VLC non mette sul video il suo riconoscitore di tocchi (serve ai menu dei DVD),
+    // che "rubava" i tocchi al player: con i comandi nascosti, toccando lo schermo non ricomparivano.
+    private let vlc = VLCMediaPlayer(options: ["--no-mouse-events"])
     private var target: URL?
     private var isLive = false
     private var isCatchup = false
@@ -63,6 +65,8 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     private var blindRepairs = 0
     private var lastRepairAt = Date.distantPast
     private var playingSince: Date?
+    private var lastStatsLog = Date.distantPast
+    private var statsBase: (shown: UInt64, late: UInt64, lost: UInt64) = (0, 0, 0)
     private var appObservers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
 
@@ -228,9 +232,13 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     /// VLC la ripara solo quando l'app torna in primo piano; qui la ripariamo anche nel Picture in Picture.
     @discardableResult
     private func repairDisplayLayer() -> Bool {
-        guard let layer = displayLayer(), layer.status == .failed else { return false }
+        guard let layer = displayLayer() else { return false }
+        // "da svuotare" conta solo quando il video si vede (app aperta o miniplayer): in sottofondo resta così finché non torna
+        let visible = UIApplication.shared.applicationState == .active || pipActive
+        guard layer.status == .failed || (visible && layer.requiresFlushToResumeDecoding) else { return false }
         let code = (layer.error as NSError?)?.code ?? 0
-        PlayerLog.add("[universale] lavagna del video rotta (\(code)): la svuoto (" + PlayerLog.appState + (pipActive ? ", miniplayer" : "") + ")")
+        PlayerLog.add("[universale] lavagna del video " + (layer.status == .failed ? "rotta (\(code))" : "da svuotare")
+                      + ": la svuoto (" + PlayerLog.appState + (pipActive ? ", miniplayer" : "") + ")")
         objc_sync_enter(layer)
         layer.flush()
         objc_sync_exit(layer)
@@ -243,6 +251,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         let now = Date()
         if repairDisplayLayer() { return }
         guard didStart, playing, let media = vlc.media else { lastPictureAt = now; return }
+        logStatsIfDue(media)
         let shown = media.statistics.displayedPictures
         if shown != lastPictures {
             if shown > 0 { picturesSeen = true }
@@ -252,9 +261,10 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
             return
         }
         let app = UIApplication.shared
-        // solo con l'app in primo piano: nel miniplayer una ricarica chiuderebbe la finestrina
-        // (lì resta la riparazione della lavagna del video, che non interrompe niente)
-        let watching = app.applicationState == .active && !pipActive
+        // con l'app in primo piano, oppure nel miniplayer per i film: lì si fa solo il salto sul punto attuale,
+        // che non chiude la finestrina (una ricarica la chiuderebbe)
+        let pipSeekOnly = pipActive && !isLive && vlc.isSeekable && app.isProtectedDataAvailable
+        let watching = (app.applicationState == .active && !pipActive) || pipSeekOnly
         let advancing = now.timeIntervalSince(lastMove) < 2
         guard picturesSeen, watching, advancing, vlc.hasVideoOut else { lastPictureAt = now; return }
         guard now.timeIntervalSince(lastPictureAt) > 5 else { return }
@@ -264,7 +274,8 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         blindRepairs += 1
         repairs += 1
         lastRepairAt = now
-        if repairs == 1 && !isLive && vlc.isSeekable {
+        logStats(media, reason: "immagine ferma")
+        if (repairs == 1 || pipSeekOnly) && !isLive && vlc.isSeekable {
             // primo tentativo: un salto sul punto attuale svuota il decodificatore
             PlayerLog.add("[universale] immagine ferma con audio che va: salto sul punto attuale")
             seek(to: times().0)
@@ -272,6 +283,42 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         }
         PlayerLog.add("[universale] immagine ferma con audio che va: ricarico")
         reloadHere()
+    }
+
+    /// Diagnostica: ogni minuto i numeri del decodificatore (immagini mostrate, in ritardo, perse).
+    private func logStatsIfDue(_ media: VLCMedia) {
+        guard Date().timeIntervalSince(lastStatsLog) > 60 else { return }
+        logStats(media, reason: "andamento")
+    }
+
+    private func logStats(_ media: VLCMedia, reason: String) {
+        let s = media.statistics
+        let shown = s.displayedPictures, late = s.latePictures, lost = s.lostPictures
+        let d = (shown &- statsBase.shown, late &- statsBase.late, lost &- statsBase.lost)
+        statsBase = (shown, late, lost)
+        lastStatsLog = Date()
+        PlayerLog.add("[universale] \(reason): mostrate +\(d.0), in ritardo +\(d.1), perse +\(d.2)"
+                      + ", decodificati \(s.decodedVideo), dati rovinati \(s.demuxCorrupted), ingresso \(s.inputBitrate.isFinite ? Int(max(0, s.inputBitrate) * 8000) : 0) kbit/s"
+                      + " (" + PlayerLog.appState + (pipActive ? ", miniplayer" : "") + ")")
+    }
+
+    /// Diagnostica: come è fatto il video (codifica, risoluzione, fotogrammi al secondo).
+    private func logVideoInfo() {
+        guard let track = vlc.videoTracks.first(where: { $0.isSelected }) ?? vlc.videoTracks.first else {
+            PlayerLog.add("[universale] nessuna traccia video")
+            return
+        }
+        var text = "[universale] video " + track.codecName()
+        if let v = track.video {
+            text += " \(v.width)x\(v.height)"
+            if v.frameRateDenominator > 0 {
+                text += String(format: " %.2f fps", Double(v.frameRate) / Double(v.frameRateDenominator))
+            }
+        }
+        if let audio = vlc.audioTracks.first(where: { $0.isSelected }) {
+            text += ", audio " + audio.codecName()
+        }
+        PlayerLog.add(text)
     }
 
     private func startPlayback() {
@@ -384,6 +431,9 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     private func started() {
         PlayerLog.add("[universale] video partito")
         didStart = true
+        statsBase = (0, 0, 0)
+        lastStatsLog = Date()
+        logVideoInfo()
         spinner.stopAnimating()
         if startAt > 1 {
             let (_, d) = times()
@@ -644,6 +694,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
             self.host?.universal(self, event: "zap", data: ["i": index])
         }
         let nav = UINavigationController(rootViewController: list)
+        nav.overrideUserInterfaceStyle = .dark
         if let sheet = nav.sheetPresentationController {
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
@@ -760,6 +811,12 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
         seek(by: x < view.bounds.width / 2 ? -10 : 10)
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // con i riconoscitori di altre viste (per esempio dentro VLC) i nostri devono scattare comunque
+        return other.view !== view
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if lockView.isLocked { return false }
         // i tocchi sui pulsanti restano ai pulsanti
@@ -851,8 +908,11 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark   // menu, avvisi ed elenchi del player restano scuri anche con l'app in tema chiaro
         view.backgroundColor = .black
 
+        // la zona del video non riceve tocchi: arrivano tutti ai gesti del player
+        videoHolder.isUserInteractionEnabled = false
         videoHolder.clipsToBounds = true
         videoHolder.backgroundColor = .black
         videoView.backgroundColor = .black

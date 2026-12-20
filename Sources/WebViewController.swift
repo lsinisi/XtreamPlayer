@@ -401,13 +401,23 @@ extension WebViewController: PlayerHost {
     func playerDidStartPictureInPicture(_ player: PlayerViewController) {
         // il riquadro del video resta nella finestra: senza, il miniplayer si blocca mentre l'audio va avanti
         if let window = view.window { player.parkVideo(in: window) }
-        if player.presentingViewController != nil {
-            player.dismiss(animated: true, completion: nil)
+        // senza animazione: in sottofondo un'animazione resta in sospeso e, al ritorno nell'app,
+        // la chiusura arrivava dopo la riapertura del player (che spariva, o non si apriva più)
+        if player.presentingViewController != nil && !player.isBeingDismissed {
+            player.dismiss(animated: false, completion: nil)
         }
     }
 
     /// Dalla finestrina si torna al player a tutto schermo.
     func playerRestoreFromPictureInPicture(_ player: PlayerViewController, completion: @escaping (Bool) -> Void) {
+        // la schermata del player si sta ancora chiudendo: si aspetta che finisca, poi la si riapre
+        if player.isBeingDismissed || player.isBeingPresented {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self = self else { completion(false); return }
+                self.playerRestoreFromPictureInPicture(player, completion: completion)
+            }
+            return
+        }
         if player.presentingViewController != nil {
             completion(true)
             return
@@ -416,6 +426,8 @@ extension WebViewController: PlayerHost {
             guard let self = self else { completion(false); return }
             player.modalPresentationStyle = .fullScreen
             self.present(player, animated: true) { completion(true) }
+            // se iOS non ha potuto aprirlo (un'altra apertura in corso), lo si dice subito al miniplayer
+            if player.presentingViewController == nil { completion(false) }
         }
         // prima c'era un'altra finestra aperta (un avviso, la condivisione…) e il video spariva:
         // ora si chiude quella e il player torna a tutto schermo

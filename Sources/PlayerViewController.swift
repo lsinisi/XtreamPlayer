@@ -83,6 +83,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var closing = false
     private var scrubbing = false
     private var controlsVisible = true
+    private var lastErrorLogAt = Date.distantPast
+    private var lastPipFreezeLog = Date.distantPast
     private var pausedAt: Date?
     private var lastReport = Date.distantPast
     private var sleepMinutes = 0
@@ -251,8 +253,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             self?.detachWork?.cancel()
             self?.reattachVideo(force: true)
         })
-        appObservers.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { _ in
+        appObservers.append(center.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
             PlayerLog.add("[iPhone] schermo bloccato (" + PlayerLog.appState + ")")
+            self?.removeFrameWatch()
         })
         appObservers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
@@ -270,6 +273,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             self.repairs = 0
             self.blindRepairs = 0
             self.lastFrameAt = Date()
+            self.updateFrameWatch()
         })
     }
 
@@ -334,7 +338,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     /// Il lettore dei fotogrammi (per accorgersi dell'immagine ferma) resta agganciato al video
     /// solo con l'app aperta e senza miniplayer: in background e nel miniplayer non serve, e così non disturba.
     private func updateFrameWatch() {
-        let wanted = !closing && UIApplication.shared.applicationState == .active && !isInPictureInPicture
+        let app = UIApplication.shared
+        // anche nel miniplayer (con lo schermo sbloccato), per accorgersi dell'immagine ferma lì
+        let wanted = !closing && ((app.applicationState == .active && !isInPictureInPicture)
+                                  || (isInPictureInPicture && app.isProtectedDataAvailable))
         if wanted, videoOutput == nil, let item = player.currentItem {
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
             item.add(output)
@@ -507,12 +514,45 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         itemObservers.append(center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
             self?.failed(note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error, timeout: false)
         })
+        // diagnostica: errori del flusso e pause per caricare
+        itemObservers.append(center.addObserver(forName: .AVPlayerItemNewErrorLogEntry, object: item, queue: .main) { [weak self, weak item] _ in
+            guard let self = self, let event = item?.errorLog()?.events.last else { return }
+            let now = Date()
+            guard now.timeIntervalSince(self.lastErrorLogAt) > 10 else { return }
+            self.lastErrorLogAt = now
+            PlayerLog.add("[iPhone] errore del flusso \(event.errorDomain) \(event.errorStatusCode)"
+                          + (event.errorComment.map { ": " + $0 } ?? ""))
+        })
+        itemObservers.append(center.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self] _ in
+            PlayerLog.add("[iPhone] si ferma a caricare" + (self?.accessSummary() ?? ""))
+        })
         PlaybackAudio.activate()
         player.replaceCurrentItem(with: item)
         updateFrameWatch()
         player.play()
         armWatchdog()
         updateNowPlaying()
+    }
+
+    /// Diagnostica: fotogrammi persi, velocità della connessione e qualità del video (dal registro di AVPlayer).
+    private func accessSummary() -> String {
+        guard let item = player.currentItem else { return "" }
+        var parts: [String] = []
+        let size = item.presentationSize
+        if size != .zero { parts.append("\(Int(size.width))x\(Int(size.height))") }
+        if let event = item.accessLog()?.events.last {
+            parts.append("persi \(max(0, event.numberOfDroppedVideoFrames)) fotogrammi")
+            parts.append("interruzioni \(max(0, event.numberOfStalls))")
+            if event.observedBitrate > 0 && event.observedBitrate.isFinite {
+                parts.append("connessione \(Int(event.observedBitrate / 1000)) kbit/s")
+            }
+            if event.indicatedBitrate > 0 && event.indicatedBitrate.isFinite {
+                parts.append("video \(Int(event.indicatedBitrate / 1000)) kbit/s")
+            }
+        }
+        let ahead = item.loadedTimeRanges.first.map { CMTimeRangeGetEnd($0.timeRangeValue).seconds - item.currentTime().seconds } ?? 0
+        if ahead.isFinite { parts.append(String(format: "scorta %.1f s", max(0, ahead))) }
+        return parts.isEmpty ? "" : ": " + parts.joined(separator: ", ")
     }
 
     private func clearItemObservers() {
@@ -638,12 +678,26 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             if now.timeIntervalSince(lastRepairAt) > 60 { repairs = 0 }
         }
         let app = UIApplication.shared
-        let watching = app.applicationState == .active && !isInPictureInPicture && !layerDetached
+        let inPip = isInPictureInPicture && app.isProtectedDataAvailable && videoOutput != nil
+        let watching = (app.applicationState == .active && !isInPictureInPicture && !layerDetached) || inPip
         guard sawFrames, watching, player.timeControlStatus == .playing, item.presentationSize != .zero else {
             if !watching || player.timeControlStatus != .playing { lastFrameAt = now }
             return
         }
-        if now.timeIntervalSince(lastFrameAt) > 4 { repair(force: false) }
+        guard now.timeIntervalSince(lastFrameAt) > 4 else { return }
+        if inPip {
+            // nel miniplayer: per i film un salto sul punto attuale (non chiude la finestrina);
+            // per le dirette solo una nota nella diagnostica, per non interrompere l'audio
+            lastFrameAt = now
+            if isLive || blindRepairs >= 2 {
+                if now.timeIntervalSince(lastPipFreezeLog) > 30 {
+                    lastPipFreezeLog = now
+                    PlayerLog.add("[iPhone] miniplayer: immagine ferma con audio che va" + accessSummary())
+                }
+                return
+            }
+        }
+        repair(force: false)
     }
 
     /// Immagine bloccata: prima un piccolo salto sul punto attuale (svuota il decodificatore),
@@ -659,7 +713,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         repairs += 1
         lastRepairAt = now
         let t = player.currentTime()
-        if !force && !isLive && repairs == 1 && t.seconds.isFinite {
+        PlayerLog.add("[iPhone] stato prima della riparazione" + accessSummary() + " (" + PlayerLog.appState + ")")
+        // nel miniplayer sempre e solo il salto: una ricarica potrebbe chiudere la finestrina
+        if !force && !isLive && (repairs == 1 || isInPictureInPicture) && t.seconds.isFinite {
             PlayerLog.add("[iPhone] immagine ferma con audio che va: salto sul punto attuale")
             player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
             return
@@ -1096,6 +1152,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         host?.playerDidStartPictureInPicture(self)
+        lastFrameAt = Date()
+        updateFrameWatch()
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
@@ -1127,7 +1185,13 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             close(notify: true)
             return
         }
-        if presentingViewController != nil { unparkVideo() }
+        if presentingViewController != nil {
+            unparkVideo()
+        } else if let host = host {
+            // si tornava nell'app ma la schermata del player non si era riaperta: la si riapre adesso
+            PlayerLog.add("[iPhone] player non riaperto dal miniplayer: lo riapro")
+            host.playerRestoreFromPictureInPicture(self) { _ in }
+        }
         updateFrameWatch()
         setControls(true)
     }
