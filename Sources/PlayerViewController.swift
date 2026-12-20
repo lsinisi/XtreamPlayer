@@ -85,6 +85,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var controlsVisible = true
     private var lastErrorLogAt = Date.distantPast
     private var lastPipFreezeLog = Date.distantPast
+    private var interruptedWhilePlaying = false
     private var pausedAt: Date?
     private var lastReport = Date.distantPast
     private var sleepMinutes = 0
@@ -232,6 +233,31 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     /// Uscita dall'app, rientro, blocco e sblocco dello schermo.
     private func observeApp() {
         let center = NotificationCenter.default
+        // telefonate, Siri, sveglie: iOS mette in pausa; finita l'interruzione si riparte da soli
+        appObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self = self, !self.closing,
+                  let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            if type == .began {
+                self.interruptedWhilePlaying = self.player.timeControlStatus != .paused
+                PlayerLog.add("[iPhone] audio interrotto da un'altra app o da una chiamata")
+                return
+            }
+            let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            guard self.interruptedWhilePlaying else { return }
+            self.interruptedWhilePlaying = false
+            // le dirette ripartono sempre (si è persa solo la pausa), i film solo se iOS lo consiglia
+            guard self.isLive || options.contains(.shouldResume) else { return }
+            PlayerLog.add("[iPhone] fine dell'interruzione: riparto")
+            PlaybackAudio.activate()
+            if self.isLive { self.reloadHere() } else { self.player.play(); self.applySpeed() }
+        })
+        appObservers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, !self.closing else { return }
+            PlayerLog.add("[iPhone] servizi audio di iOS riavviati: ricarico")
+            PlaybackAudio.activate()
+            self.reloadHere()
+        })
         appObservers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self else { return }
             self.resignedWhilePlaying = self.player.timeControlStatus != .paused
@@ -633,10 +659,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             #if canImport(VLCKit)
             // formato che l'iPhone non legge: passa da solo al player universale, dal punto in cui eri
             host?.playerOpenExternal(self, url: externalURL)
-            return
-            #endif
+            #else
             showError("Formato non supportato",
                       what + " usa un formato che il player dell'iPhone non legge (per esempio MKV o audio Dolby). In VLC si vede normalmente.")
+            #endif
         }
     }
 

@@ -154,7 +154,9 @@ final class DownloadManager: NSObject, URLSessionDownloadDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = task.taskDescription else { return }
-        tasks[id] = nil
+        // un download annullato per ricominciarlo avvisa dopo che il nuovo è già partito:
+        // si dimentica solo se è ancora quello registrato (prima si perdeva il nuovo, che poi non si poteva annullare)
+        if tasks[id] === task { tasks[id] = nil } else if tasks[id] != nil { return }
         guard let failure = error, var item = items[id], !item.done else { return }
         if (failure as NSError).code == NSURLErrorCancelled { return }
         item.failed = true

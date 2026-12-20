@@ -1,6 +1,19 @@
-# Xtream per iPhone (versione 3.6)
+# Xtream per iPhone (versione 3.7)
 
 App per iPhone fatta apposta per il telefono, in verticale, con tema scuro e tema chiaro.
+
+Novità della versione 3.7:
+- Player universale: tornando dal miniplayer, toccando lo schermo i comandi ricompaiono
+  (prima il tocco finiva a VLC e i comandi restavano nascosti).
+- Player universale aggiornato a VLCKit 4.0.0 beta 1 (17 dicembre 2026): corregge, tra l'altro,
+  il video che si bloccava mentre l'audio andava avanti quando un canale cambia formato a metà
+  diretta, e un errore di memoria del disegno del video.
+- Player dell'iPhone: il ritorno dal miniplayer non può più lasciare il player chiuso o
+  invisibile; nel miniplayer l'app si accorge dell'immagine ferma (per i film si ripara da sola).
+- Dopo una telefonata, Siri o una sveglia il video riparte da solo.
+- Download: ricominciare un download fallito non lo rende più impossibile da annullare.
+- Diagnostica più completa: tipo di video, fotogrammi persi o in ritardo, velocità della
+  connessione ed errori del flusso, per capire la causa di ogni blocco.
 
 Novità della versione 3.6:
 - Miniplayer del player dell'iPhone: uscendo dall'app il video non resta più senza immagine
