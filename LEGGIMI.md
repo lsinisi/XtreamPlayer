@@ -1,6 +1,13 @@
-# Xtream per iPhone (versione 3.7.3)
+# Xtream per iPhone (versione 3.7.4)
 
 App per iPhone fatta apposta per il telefono, in verticale, con tema scuro e tema chiaro.
+
+Novità della versione 3.7.4:
+- Ricerca dei film: lo stesso film presente più volte (versione normale, 4K, in categorie diverse)
+  compare una volta sola. Film con lo stesso titolo ma anni diversi (un remake) restano separati.
+- Locandine dei film: un'etichetta dice quali versioni ci sono: "HD", "4K" oppure "HD 4K".
+- Scheda del film: se ci sono più versioni, "Scegli la versione" (Normale o 4K Ultra HD) prima di Riproduci.
+  Se c'è solo la 4K, la scheda lo dice. "Simili a questo" non mostra più le altre versioni dello stesso film.
 
 Novità della versione 3.7.3 (dalla diagnostica inviata):
 - Film ed episodi: quando il video si ferma a caricare, riparte solo dopo aver accumulato

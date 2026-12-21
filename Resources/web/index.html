@@ -178,6 +178,11 @@ button.li:active,.li.tap:active{background:var(--s3)}
 .poster{display:block;text-align:left;min-width:0}
 .pimg{position:relative;display:block;aspect-ratio:2/3;border-radius:10px;overflow:hidden;background:var(--s2)}
 .pimg img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.qb{position:absolute;top:6px;left:6px;z-index:2;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.74);color:#fff;font:700 10.5px/1.35 var(--body);letter-spacing:.03em;pointer-events:none}
+.qb.k{background:#e0b43a;color:#1a1300}
+.qb.kk{background:linear-gradient(90deg,rgba(0,0,0,.78) 0 50%,#e0b43a 50%);color:#fff}
+.qb.kk i{font-style:normal;color:#1a1300;font-weight:800}
+.vnote{margin:14px 0 0;color:var(--muted);font-size:14px}
 .pimg .ph{position:absolute;inset:0;padding:10px;display:flex;align-items:flex-end;font:700 12.5px/1.15 var(--display);letter-spacing:-.01em;color:var(--faint);overflow:hidden}
 .pbar{position:absolute;left:8px;right:8px;bottom:8px;height:3px;border-radius:2px;background:rgba(255,255,255,.28);overflow:hidden}
 .pbar i{display:block;height:100%;background:var(--accent)}
@@ -1310,10 +1315,74 @@ document.addEventListener('touchend', () => {
   }
 });
 
+// ================= versioni dello stesso film (normale e 4K) =================
+// I fornitori mettono spesso lo stesso film più volte (normale, 4K, in categorie diverse): nella ricerca compare una volta sola,
+// la locandina dice quali versioni ci sono e nella scheda si sceglie quale guardare.
+const Q4K = /(^|[^a-z0-9])(4k|uhd|2160p?)(?![a-z0-9])/i;
+function is4k(o){
+  if (o._4k == null) {
+    const D = S.ready.movie, cat = String((D && D.catName && D.catName[o.cat]) || '');
+    o._4k = Q4K.test(o.name) || /ᵁᴴᴰ|⁴ᴷ|4ᴷ/.test(o.name) || Q4K.test(cat);
+  }
+  return o._4k;
+}
+const movieBase = o => o._mb || (o._mb = baseName(o).replace(/\b(19|20)\d{2}\b/g, ' ').replace(/\s+/g, ' ').trim());
+const movieYear = o => o.year || (o.name.match(/\b(19[2-9]\d|20[0-4]\d)\b/) || [''])[0];
+function movieGroups(){
+  const D = vis('movie'); if (!D) return null;
+  if (D._mg) return D._mg;
+  const by = new Map(), g = new Map();
+  for (const o of D.items) { const b = movieBase(o); if (b.length < 2) continue; let a = by.get(b); if (!a) by.set(b, a = []); a.push(o); }
+  for (const a of by.values()) {
+    if (a.length < 2) continue;
+    // stesso titolo ma anni diversi (per esempio un remake): sono film diversi
+    const years = new Map(), none = [];
+    for (const o of a) { const y = movieYear(o); if (!y) { none.push(o); continue; } if (!years.has(y)) years.set(y, []); years.get(y).push(o); }
+    const groups = [...years.values()];
+    if (groups.length === 1) groups[0].push(...none); else if (!groups.length) groups.push(none);
+    for (const grp of groups) {
+      if (grp.length < 2) continue;
+      grp.sort((x, y) => is4k(x) - is4k(y));   // prima le versioni normali, poi le 4K
+      for (const o of grp) g.set(o.key, grp);
+    }
+  }
+  return (D._mg = g);
+}
+function versions(o){ const g = o.type === 'movie' && movieGroups(); return (g && g.get(o.key)) || [o]; }
+function qBadge(o){
+  const vs = versions(o), k = vs.some(is4k), n = vs.some(x => !is4k(x));
+  if (k && n) return `<span class="qb kk">HD <i>4K</i></span>`;
+  return k ? `<span class="qb k">4K</span>` : `<span class="qb">HD</span>`;
+}
+// nei risultati: una sola locandina per film (la versione normale con l'immagine, se c'è)
+function oneMovieEach(list){
+  const g = movieGroups(); if (!g) return list;
+  const seen = new Set(), out = [];
+  for (const o of list) {
+    const grp = g.get(o.key);
+    if (!grp) { out.push(o); continue; }
+    if (seen.has(grp)) continue;
+    seen.add(grp);
+    out.push(grp.find(x => !is4k(x) && x.img) || grp.find(x => x.img) || grp[0]);
+  }
+  return out;
+}
+function versionsHtml(o){
+  const vs = versions(o);
+  if (vs.length < 2) return is4k(o) ? `<p class="vnote">Disponibile solo in 4K: serve una connessione veloce.</p>` : '';
+  const lab = x => is4k(x) ? '4K' : 'HD';
+  const many = l => vs.filter(x => lab(x) === l).length > 1;
+  const D = S.ready.movie;
+  return `<div class="cap" style="margin-top:18px">Scegli la versione</div><div class="chips" id="vers">${vs.map(x => {
+    const extra = many(lab(x)) ? ' · ' + ((D && D.catName[x.cat]) || x.name) : '';
+    return `<button class="chip${x === o ? ' on' : ''}" data-ver="${esc(x.key)}">${lab(x) === '4K' ? '4K Ultra HD' : 'Normale (HD)'}${esc(extra)}</button>`;
+  }).join('')}</div>`;
+}
+
 // ================= schede =================
 function poster(o){
   const sub = [o.year, o.rating ? '★ ' + o.rating.toFixed(1) : ''].filter(Boolean).join('   ');
-  return `<button class="poster" data-k="${esc(o.key)}"><span class="pimg"><span class="ph">${esc(o.name)}</span>`
+  return `<button class="poster" data-k="${esc(o.key)}"><span class="pimg"><span class="ph">${esc(o.name)}</span>${o.type === 'movie' ? qBadge(o) : ''}`
     + (o.img ? `<img src="${esc(o.img)}" loading="lazy" alt="" onerror="this.remove()">` : '')
     + `</span><span class="pcap"><b>${esc(o.name)}</b><small>${esc(sub) || '&nbsp;'}</small></span></button>`;
 }
@@ -1933,6 +2002,7 @@ function paintDetail(o, r){
   let h = `<div class="dhero${bd ? '' : ' poster'}"><div class="bg" style="background-image:url('${esc(cssUrl(bd || pimg))}')"></div><div class="fade"></div>`
     + (!bd && pimg ? `<img class="dp" src="${esc(pimg)}" alt="" onerror="this.remove()">` : '') + `</div>`
     + `<h1 class="dtitle">${esc(o.name)}</h1><div class="meta">${metaHtml(o, inf, extra)}</div>`
+    + (o.type === 'movie' ? versionsHtml(o) : '')
     + `<div class="dacts"><button class="btn primary block" data-act="play"${waiting || (o.type === 'series' && d && !keys.length) ? ' disabled' : ''}>${ICON.play} ${esc(label)}</button>`
     + `<div class="drow"><button class="btn gray" data-act="fav">${isFav(o.key) ? ICON.check + ' Nella lista' : ICON.plus + ' La mia lista'}</button>`
     + (o.type === 'movie' ? `<button class="btn gray" data-act="dl" id="dlbtn">${dlBtnHtml('movie:' + o.id)}</button>` : '') + `</div>`
@@ -1978,9 +2048,9 @@ function similar(o, inf){
   const g = new Set(String(inf.genre || o.raw.genre || '').split(/[,\/|]/).map(x => fold(x.trim())).filter(Boolean));
   const y = Number(o.year) || 0;
   const pool = g.size ? D.items : (D.byCat[o.cat] || []).filter(okItem);
-  const out = [];
+  const out = [], mine = new Set(versions(o));   // le altre versioni dello stesso film non sono "simili"
   for (const x of pool) {
-    if (x === o) continue;
+    if (mine.has(x)) continue;
     let sc = x.cat === o.cat ? 2 : 0;
     if (g.size) for (const k of genresOf(x)) if (g.has(fold(k))) sc += 2;
     if (sc < 2) continue;
@@ -2068,7 +2138,9 @@ function searchResults(r){
   for (const t of ['live', 'movie', 'series']) {
     if (r.f !== 'all' && r.f !== t) continue;
     const D = vis(t); if (!D) continue;
-    const res = D.items.filter(o => o.lc.includes(q)); n += res.length;
+    let res = D.items.filter(o => o.lc.includes(q));
+    if (t === 'movie') res = oneMovieEach(res);
+    n += res.length;
     if (!res.length) continue;
     const lim = r.f === t ? res : res.slice(0, MAX);
     const title = `${{live:'Canali', movie:'Film', series:'Serie'}[t]}`;
@@ -2909,6 +2981,12 @@ document.addEventListener('click', async e => {
   const r = cur();
   if (r.v === 'detail') {
     const o = S.byKey[r.key];
+    const vb = t.closest('[data-ver]');
+    if (vb && o) {
+      const n = S.byKey[vb.dataset.ver];
+      if (n && n !== o) { r.key = n.key; const y = scrollY; renderRoute(false); scrollTo(0, y); }
+      return;
+    }
     const act = t.closest('[data-act]');
     if (act && o) {
       const a = act.dataset.act;
