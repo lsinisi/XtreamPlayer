@@ -1,6 +1,14 @@
-# Xtream per iPhone (versione 3.7.2)
+# Xtream per iPhone (versione 3.7.3)
 
 App per iPhone fatta apposta per il telefono, in verticale, con tema scuro e tema chiaro.
+
+Novità della versione 3.7.3 (dalla diagnostica inviata):
+- Film ed episodi: quando il video si ferma a caricare, riparte solo dopo aver accumulato
+  20 secondi di scorta (al massimo 25 secondi di attesa), invece che dopo pochi secondi.
+  Con i film 4K su una connessione al limite le pause diventano più rare, invece di tante
+  pause brevi una dopo l'altra. Funziona anche nel miniplayer.
+- Dopo una pausa per caricare il controllo dell'immagine aspetta qualche secondo
+  (alle 16:04:37 era scattato a vuoto 5 secondi dopo la ripresa).
 
 Novità della versione 3.7.2 (dalla diagnostica inviata):
 - Film 4K che si fermavano di continuo: quando il video si fermava a caricare, dopo 12 secondi

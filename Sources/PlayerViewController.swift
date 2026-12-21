@@ -90,6 +90,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var stallBufferEnd: Double = 0
     private var frameWatchSince = Date.distantPast
     private var slowHintShown = false
+    // "carico ancora un po'": dopo una pausa per caricare, i film ripartono solo con una scorta vera
+    private var gateActive = false
+    private var gateStart = Date.distantPast
+    private var gateTask: UIBackgroundTaskIdentifier = .invalid
     private var pausedAt: Date?
     private var lastReport = Date.distantPast
     private var sleepMinutes = 0
@@ -484,6 +488,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     func close(notify: Bool) {
         if closing { return }
         closing = true
+        endGate(resume: false)
         PlayerLog.add("[iPhone] player chiuso")
         if notify {
             var data: [String: Any] = [:]
@@ -525,6 +530,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
 
     private func startPlayback() {
         guard let target = url else { return }
+        endGate(resume: false)
         clearItemObservers()
         hideError()
         hideNext()
@@ -568,6 +574,35 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         player.play()
         armWatchdog()
         updateNowPlaying()
+    }
+
+    /// Film ed episodi: quando il video si ferma a caricare, AVPlayer riparte appena ha pochi secondi
+    /// di dati e, se la connessione è al limite (film 4K), si riferma subito dopo. Qui si mette in pausa
+    /// e si riparte solo con 20 secondi di scorta (o dopo 25 secondi al massimo): pause più rare.
+    private func startGate() {
+        guard !gateActive, !isLive, hasStarted, !closing else { return }
+        gateActive = true
+        gateStart = Date()
+        // qualche secondo garantito anche in sottofondo, per poter ripartire da soli
+        gateTask = UIApplication.shared.beginBackgroundTask(withName: "scorta") { [weak self] in
+            self?.endGate(resume: true)
+        }
+        PlayerLog.add("[iPhone] accumulo scorta prima di ripartire" + accessSummary())
+        player.pause()
+    }
+
+    private func endGate(resume: Bool) {
+        guard gateActive else { return }
+        gateActive = false
+        if resume && !closing {
+            PlayerLog.add("[iPhone] scorta pronta: riparto" + accessSummary())
+            player.play()
+            applySpeed()
+        }
+        if gateTask != .invalid {
+            UIApplication.shared.endBackgroundTask(gateTask)
+            gateTask = .invalid
+        }
     }
 
     /// Fin dove è arrivato lo scaricamento attorno al punto attuale (in secondi del video).
@@ -704,6 +739,19 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private func checkPicture() {
         guard !closing, let item = player.currentItem, item.status == .readyToPlay else { return }
         let now = Date()
+        if gateActive {
+            if player.timeControlStatus != .paused {
+                endGate(resume: false)   // ripartito a mano (play, miniplayer, cuffie)
+            } else {
+                let current = item.currentTime().seconds
+                let ahead = bufferedEnd(item) - current
+                let duration = item.duration.seconds
+                let remaining = duration.isFinite ? duration - current : 1e9
+                if ahead >= min(20, max(1, remaining - 1)) || now.timeIntervalSince(gateStart) > 25 {
+                    endGate(resume: true)
+                }
+            }
+        }
         if let output = videoOutput {
             let time = output.itemTime(forHostTime: CACurrentMediaTime())
             if output.hasNewPixelBuffer(forItemTime: time) {
@@ -840,6 +888,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             if !hasStarted { PlayerLog.add("[iPhone] video partito") }
             if let since = stallSince, hasStarted {
                 PlayerLog.add("[iPhone] ripartito dopo \(Int(Date().timeIntervalSince(since))) s di attesa")
+                // dopo una pausa per caricare, il primo fotogramma può tardare: niente "salto riparatore" a vuoto
+                frameWatchSince = Date()
             }
             hasStarted = true
             stallSince = nil
@@ -857,9 +907,18 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                     let reason = player.reasonForWaitingToPlay?.rawValue ?? "?"
                     PlayerLog.add("[iPhone] in attesa di dati (\(reason))")
                 }
+                if hasStarted && !isLive && player.reasonForWaitingToPlay == .toMinimizeStalls,
+                   let item = player.currentItem, bufferedEnd(item) - item.currentTime().seconds < 5 {
+                    startGate()
+                }
             }
             playingSince = nil
         case .paused:
+            if gateActive {
+                // pausa dell'app per accumulare scorta: resta "in attesa di dati"
+                if errorBox.isHidden { spinner.startAnimating() }
+                break
+            }
             spinner.stopAnimating()
             stallSince = nil
             playingSince = nil
