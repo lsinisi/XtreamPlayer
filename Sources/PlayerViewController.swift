@@ -86,6 +86,10 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
     private var lastErrorLogAt = Date.distantPast
     private var lastPipFreezeLog = Date.distantPast
     private var interruptedWhilePlaying = false
+    private var stallProgressAt = Date.distantPast
+    private var stallBufferEnd: Double = 0
+    private var frameWatchSince = Date.distantPast
+    private var slowHintShown = false
     private var pausedAt: Date?
     private var lastReport = Date.distantPast
     private var sleepMinutes = 0
@@ -375,6 +379,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             item.add(output)
             videoOutput = output
             lastFrameAt = Date()
+            frameWatchSince = Date()
         } else if !wanted, let output = videoOutput {
             if let item = player.currentItem, item.outputs.contains(where: { $0 === output }) { item.remove(output) }
             videoOutput = nil
@@ -533,6 +538,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         stallSince = nil
         playingSince = nil
         hasStarted = false
+        slowHintShown = false
         reattachVideo()
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             DispatchQueue.main.async { self?.itemStatusChanged(observed) }
@@ -562,6 +568,17 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         player.play()
         armWatchdog()
         updateNowPlaying()
+    }
+
+    /// Fin dove è arrivato lo scaricamento attorno al punto attuale (in secondi del video).
+    private func bufferedEnd(_ item: AVPlayerItem) -> Double {
+        let now = item.currentTime().seconds
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = CMTimeRangeGetEnd(range).seconds
+            if start.isFinite && end.isFinite && start <= now + 1 && end >= now - 1 { return end }
+        }
+        return now.isFinite ? now : 0
     }
 
     /// Diagnostica: fotogrammi persi, velocità della connessione e qualità del video (dal registro di AVPlayer).
@@ -696,11 +713,26 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
                 blindRepairs = 0
             }
         }
-        // fermo a caricare da troppo tempo a metà video: si ricarica
-        if let since = stallSince, hasStarted, now.timeIntervalSince(since) > 12 {
-            stallSince = nil
-            repair(force: true)
-            return
+        // Fermo a caricare a metà video: si ricarica solo se i dati hanno smesso di arrivare.
+        // Se arrivano, anche lentamente (film 4K su una connessione al limite), si aspetta:
+        // prima si ricaricava dopo 12 secondi in ogni caso, buttando via la scorta appena scaricata
+        // e aprendo una nuova connessione, e il video non riusciva più a ripartire.
+        if let since = stallSince, hasStarted {
+            let end = bufferedEnd(item)
+            if end > stallBufferEnd + 0.5 {
+                stallBufferEnd = end
+                stallProgressAt = now
+            }
+            if !slowHintShown && now.timeIntervalSince(since) > 8 && UIApplication.shared.applicationState == .active {
+                slowHintShown = true
+                showToast("Connessione lenta per questo video: sto caricando")
+            }
+            let quiet = now.timeIntervalSince(max(since, stallProgressAt))
+            if quiet > (isLive ? 12 : 25) {
+                stallSince = nil
+                repair(force: true)
+                return
+            }
         }
         // dopo un po' di riproduzione senza problemi, i tentativi automatici ripartono da zero
         if let since = playingSince, now.timeIntervalSince(since) > 30 {
@@ -715,6 +747,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             return
         }
         guard now.timeIntervalSince(lastFrameAt) > 4 else { return }
+        // il lettore dei fotogrammi appena agganciato (uscita dall'app, miniplayer) può tardare a dare
+        // il primo fotogramma, soprattutto con i video 4K: per 10 secondi non si giudica
+        guard now.timeIntervalSince(frameWatchSince) > 10 else { return }
         if inPip {
             // nel miniplayer: per i film un salto sul punto attuale (non chiude la finestrina);
             // per le dirette solo una nota nella diagnostica, per non interrompere l'audio
@@ -752,7 +787,7 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             player.seek(to: t, toleranceBefore: CMTime(seconds: 3, preferredTimescale: 600), toleranceAfter: .zero)
             return
         }
-        PlayerLog.add(force ? "[iPhone] fermo a caricare da 12 s: ricarico" : "[iPhone] immagine ferma con audio che va: ricarico")
+        PlayerLog.add(force ? "[iPhone] fermo a caricare e i dati non arrivano più: ricarico" : "[iPhone] immagine ferma con audio che va: ricarico")
         reloadHere()
     }
 
@@ -816,6 +851,8 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             if errorBox.isHidden { spinner.startAnimating() }
             if stallSince == nil {
                 stallSince = Date()
+                stallProgressAt = Date()
+                if let item = player.currentItem { stallBufferEnd = bufferedEnd(item) }
                 if hasStarted {
                     let reason = player.reasonForWaitingToPlay?.rawValue ?? "?"
                     PlayerLog.add("[iPhone] in attesa di dati (\(reason))")

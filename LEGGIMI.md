@@ -1,6 +1,15 @@
-# Xtream per iPhone (versione 3.7.1)
+# Xtream per iPhone (versione 3.7.2)
 
 App per iPhone fatta apposta per il telefono, in verticale, con tema scuro e tema chiaro.
+
+Novità della versione 3.7.2 (dalla diagnostica inviata):
+- Film 4K che si fermavano di continuo: quando il video si fermava a caricare, dopo 12 secondi
+  l'app lo ricaricava sempre, buttando via i dati appena scaricati e aprendo una nuova
+  connessione, così non riusciva più a ripartire. Ora ricarica solo se i dati smettono davvero
+  di arrivare; se arrivano lentamente aspetta, e avvisa "Connessione lenta per questo video".
+- Il controllo dell'immagine non interviene nei primi secondi dopo l'uscita dall'app o l'avvio
+  del miniplayer (con i 4K scattava a vuoto).
+- Player universale: chiudendo il miniplayer con la X il video va in pausa invece di ricaricarsi.
 
 Novità della versione 3.7.1 (dalla diagnostica inviata):
 - Player dell'iPhone: quando il miniplayer parte uscendo dall'app, la schermata del player resta

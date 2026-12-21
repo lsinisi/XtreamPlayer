@@ -66,6 +66,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     private var lastRepairAt = Date.distantPast
     private var playingSince: Date?
     private var lastStatsLog = Date.distantPast
+    private var pipClosedAt = Date.distantPast
     private var statsBase: (shown: UInt64, late: UInt64, lost: UInt64) = (0, 0, 0)
     private var appObservers: [NSObjectProtocol] = []
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
@@ -369,6 +370,10 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
     /// Ogni mezzo secondo: stato, tempo, barra, protezione contro i blocchi.
     private func poll() {
         guard !closing else { return }
+        // miniplayer appena chiuso con l'app in sottofondo (X della finestrina): VLC passa un attimo
+        // per stati di errore che facevano ricaricare il video invece di metterlo in pausa
+        if !pipActive && Date().timeIntervalSince(pipClosedAt) < 3
+            && UIApplication.shared.applicationState != .active { return }
         let state = vlc.state
         let (t, d) = times()
         if state == .error {
@@ -584,6 +589,7 @@ final class UniversalPlayerViewController: UIViewController, UIGestureRecognizer
                 self.lastMove = Date()
                 self.lastPictureAt = Date()
                 if !started {
+                    self.pipClosedAt = Date()
                     self.showControls()
                     // chiuso con la X senza tornare nell'app: niente audio "fantasma"
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
