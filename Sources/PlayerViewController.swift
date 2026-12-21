@@ -290,7 +290,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
             self.updateFrameWatch()
             self.repairs = 0
             self.blindRepairs = 0
-            self.lastFrameAt = Date().addingTimeInterval(-2.5)
+            // qualche secondo di tolleranza: al rientro (soprattutto con i video 4K) il primo fotogramma
+            // può tardare un attimo, e un "salto riparatore" a quel punto bloccava davvero l'immagine
+            self.lastFrameAt = Date()
         })
         // allo sblocco dello schermo l'app può essere ancora in background: niente riattacco (fermerebbe l'audio)
         appObservers.append(center.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
@@ -523,7 +525,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         hideNext()
         spinner.startAnimating()
         let item = AVPlayerItem(url: target)
-        if isLive { item.preferredForwardBufferDuration = 8 }
+        // dirette: 8 secondi di scorta. Film ed episodi: fino a 45 secondi, così i picchi dei video 4K
+        // (che superano la velocità media della connessione) non fanno fermare il video a caricare
+        item.preferredForwardBufferDuration = isLive ? 8 : 45
         lastFrameAt = Date()
         sawFrames = false
         stallSince = nil
@@ -743,7 +747,9 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         // nel miniplayer sempre e solo il salto: una ricarica potrebbe chiudere la finestrina
         if !force && !isLive && (repairs == 1 || isInPictureInPicture) && t.seconds.isFinite {
             PlayerLog.add("[iPhone] immagine ferma con audio che va: salto sul punto attuale")
-            player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+            // un salto preciso al fotogramma su un video 4K è pesante e blocca l'immagine per qualche secondo:
+            // basta ripartire dal fotogramma chiave appena prima
+            player.seek(to: t, toleranceBefore: CMTime(seconds: 3, preferredTimescale: 600), toleranceAfter: .zero)
             return
         }
         PlayerLog.add(force ? "[iPhone] fermo a caricare da 12 s: ricarico" : "[iPhone] immagine ferma con audio che va: ricarico")
@@ -1205,9 +1211,12 @@ final class PlayerViewController: UIViewController, AVPictureInPictureController
         isInPictureInPicture = false
         let wasRestoring = restoring
         restoring = false
-        PlayerLog.add("[iPhone] miniplayer chiuso" + (wasRestoring ? " (torno al player)" : (presentingViewController == nil ? " con la X" : "")))
-        // chiusa con la X della finestrina (senza tornare nell'app): il video finisce lì
-        if !wasRestoring && presentingViewController == nil {
+        // chiusa con la X della finestrina senza tornare nell'app: il video finisce lì.
+        // (con il miniplayer partito uscendo dall'app, la schermata del player resta aperta sotto)
+        let closedWithX = !wasRestoring
+            && (presentingViewController == nil || UIApplication.shared.applicationState != .active)
+        PlayerLog.add("[iPhone] miniplayer chiuso" + (wasRestoring ? " (torno al player)" : (closedWithX ? " con la X" : "")))
+        if closedWithX {
             close(notify: true)
             return
         }

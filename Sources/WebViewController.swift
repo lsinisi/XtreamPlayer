@@ -399,7 +399,12 @@ extension WebViewController: PlayerHost {
 
     /// Picture in Picture partito (dal pulsante o uscendo dall'app): torna l'interfaccia, il video resta nella finestrina.
     func playerDidStartPictureInPicture(_ player: PlayerViewController) {
-        // il riquadro del video resta nella finestra: senza, il miniplayer si blocca mentre l'audio va avanti
+        // Miniplayer partito da solo uscendo dall'app: la schermata del player resta aperta sotto, e il video
+        // non viene spostato. Spostarlo (e rimetterlo a posto al ritorno) bloccava l'immagine mentre l'audio
+        // andava avanti, proprio al rientro nell'app.
+        guard UIApplication.shared.applicationState == .active else { return }
+        // Miniplayer aperto con il pulsante, dentro l'app: il player si chiude per lasciar usare l'app,
+        // e il riquadro del video resta nella finestra (senza, il miniplayer si blocca)
         if let window = view.window { player.parkVideo(in: window) }
         // senza animazione: in sottofondo un'animazione resta in sospeso e, al ritorno nell'app,
         // la chiusura arrivava dopo la riapertura del player (che spariva, o non si apriva più)
